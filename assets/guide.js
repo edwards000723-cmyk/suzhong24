@@ -74,6 +74,7 @@
           (flag && !isSaved) || (n ? row.dataset.id !== n : !row.dataset.name.toLowerCase().includes(text));
         if (!row.hidden) count++;
       }
+      cat.classList.toggle('filtered', flag || !!text);
       $('.jump').hidden = flag || !!text;
       empty.hidden = count > 0;
       empty.textContent =
@@ -176,6 +177,10 @@
         repaint();
       };
       track.onpause = track.ontimeupdate = track.onended = repaint;
+      const hint=t=>{ $('.demo-info',box).textContent=t; repaint() };
+      track.onwaiting = () => {if (!track.paused) hint('正在加载…')};
+      track.onstalled = () => {if (!track.paused && track.readyState < 3) hint('正在缓冲…')};
+      window.addEventListener('offline',()=>{if(!track.paused && track.readyState<3)hint('网络已断开，请稍后重试')});
       track.onerror = () => {
         if (track.getAttribute('src')) {
           track.pause();
@@ -644,6 +649,13 @@
   const all = (key, root = document) => Array.from(root.querySelectorAll(key));
   function missing(img) {
     if (img.closest('.atlas .zoom, .plates, .opening .window')) return;
+    if (img._preview) {
+      img.removeAttribute('srcset');
+      img.src=img._preview;
+      img._preview=null;
+      img.dataset.recover='1';
+      return;
+    }
     const fig = img.closest('figure');
     img.hidden = true;
     if (fig && !img.closest('.atlas, .overture, .catalogue, .paths, .compare, .memory')) {
@@ -892,6 +904,11 @@
 (()=>{
  if(document.documentElement.hasAttribute('data-stored')||location.search.includes('lite=1')||navigator.connection?.saveData)return;const nodes=document.querySelectorAll('img[data-near]');
  function fill(im){
+   if(im.closest('.catalogue, .paths, .memory')){
+     im._url=im.dataset.near;
+     im._preview=im.src;
+     im.loading='eager';
+   }
    if(im.dataset.choices)im.srcset=im.dataset.choices;
    im.src=im.dataset.near;
    delete im.dataset.near;
@@ -899,8 +916,38 @@
  if(!('IntersectionObserver' in window))return nodes.forEach(fill);
  const io=new IntersectionObserver(items=>items.forEach(e=>{
    if(e.isIntersecting){io.unobserve(e.target);fill(e.target)}
- }),{rootMargin:'210px 0px'});
- nodes.forEach(im=>io.observe(im));
+ }),{rootMargin:document.querySelector('.opening')?'240px 0px':'365px 0px'});
+ const hero=document.querySelector('.opening .glimpse img');
+ const lead=document.querySelector('.catalogue [data-id="02"] img[data-near]');
+ let active=false;
+ const start=()=>{
+   if (active) return;
+   active=true;
+   nodes.forEach(im=>{if(im.dataset.near)io.observe(im)});
+ };
+ if(lead&&innerWidth<=700){
+   lead.addEventListener('load',()=>{if(!lead.currentSrc.startsWith('data:'))start()});
+   lead.addEventListener('error',start,{once:true});
+   window.addEventListener('input',start,{once:true});
+   window.addEventListener('click',start,{once:true});
+   io.observe(lead);
+   io.observe(nodes[0]);
+   window.addEventListener('scroll',start,{once:true,passive:true});
+   setTimeout(start,2800);
+ }else if(!hero||hero.complete)start();
+ else{
+   hero.addEventListener('load',start,{once:true});
+   hero.addEventListener('error',start,{once:true});
+   window.addEventListener('scroll',start,{once:true,passive:true});
+   setTimeout(start,3500);
+ }
+ window.addEventListener('online',()=>{
+   for (const im of nodes) if(im.dataset.recover){
+    delete im.dataset.recover;
+    im.dataset.near=im._url;
+    io.observe(im);
+   }
+ });
 })();
 
 ;(()=>{
