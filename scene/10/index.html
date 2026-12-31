@@ -1,7 +1,19 @@
 <!DOCTYPE html>
 
 <html data-identity="A" lang="zh-CN"><head><meta charset="utf-8"/><meta content="width=device-width, initial-scale=1,viewport-fit=cover" name="viewport"/><meta content="noindex,nofollow,noarchive" name="robots"/><meta content="no-referrer" name="referrer"/>
-<title>10 南园古柏 · 苏中廿四景</title><script>document.documentElement.classList.add('boot');setTimeout(()=>document.documentElement.classList.remove('boot'),5000);{(()=>{
+<title>10 南园古柏 · 苏中廿四景</title><script>
+// Begin preparing only this recording while the rest of the document arrives.
+const guideInitialClip=(()=>{
+ if(location.protocol==='file:'||document.documentElement.hasAttribute('data-stored')||
+    navigator.connection?.saveData||location.search.includes('lite=1')||document.hidden)return null;
+ try{
+   const clip=new Audio();
+   clip.preload='metadata';
+   clip.setAttribute('src','../../audio/10-male.mp3');
+   return clip;
+ }catch{return null}
+})();
+document.documentElement.classList.add('boot');setTimeout(()=>document.documentElement.classList.remove('boot'),5000);{(()=>{
  if(document.documentElement.hasAttribute('data-stored')||navigator.connection?.saveData||location.search.includes('lite=1'))return;
  const [url,set,size]=["../../images/scenes/10/wx10_05-view.webp", "../../images/scenes/10/wx10_05-small.webp 347w, ../../images/scenes/10/wx10_05-mobile.webp 768w, ../../images/scenes/10/wx10_05-view.webp 1067w", "(max-width:700px) 90vw, (max-width:860px) 680px, (max-width:1100px) 45vw, (max-width:1500px) 49vw, 710px"],l=document.createElement('link');
  if(set&&!('imageSrcset' in l))return;
@@ -267,7 +279,15 @@ if(location.protocol==='https:'||location.protocol==='http:'){
   if(link.startsWith('.'))a.setAttribute('href',link.replace(/\/index\.html(?=#|$)/,'/'));
  }
 }
-</script><script>'use strict';
+</script><script>;(()=>{
+ const el=document.querySelector('audio[data-audio]');
+ if(!el||typeof guideInitialClip==='undefined'||!guideInitialClip||guideInitialClip.src!==el.src)return;
+ for(const attr of Array.from(el.attributes)){
+   if(attr.name!=='src'&&attr.name!=='preload')guideInitialClip.setAttribute(attr.name,attr.value)
+ }
+ el.replaceWith(guideInitialClip);
+})();
+'use strict';
 // A user's single request belongs to one source. Waiting is not a failure.
 function guidePlayback(el, message, fail, paint) {
   let stall=0,wanted=false, serial=0, retries=0, restart=0, saved=0, notice=0, pending=false;
