@@ -1,4 +1,91 @@
 'use strict';
+// A user's single request belongs to one source. Waiting is not a failure.
+function guidePlayback(el, message, fail, paint) {
+  let stall=0,wanted=false, serial=0, retries=0, restart=0, saved=0, notice=0, pending=false;
+  const clear=()=>{clearTimeout(stall);clearTimeout(restart);clearTimeout(notice);pending=false};
+  function stop(){
+    ++serial;wanted=false;clear();el.pause();paint();
+  }
+  function change(){stop();saved=0;retries=0}
+  function waiting(){
+    if(!wanted||pending||el.paused)return;
+    message(navigator.onLine?'正在缓冲…':'网络中断，等待恢复');
+    clearTimeout(notice);
+    notice=setTimeout(()=>{if(wanted&&!pending&&el.readyState<3)
+      message(navigator.onLine?'仍在缓冲，可点暂停':'网络中断，等待恢复')},6000)
+  }
+  function launch(reload){
+    clear();
+    const id=++serial;
+    if(reload){
+      saved=el.currentTime||saved;
+      const speed=el.playbackRate;
+      el.load();
+      try{el.playbackRate=el.defaultPlaybackRate=speed}catch{}
+    }
+    message('正在载入录音…');
+    const onReject=e=>{
+      if(!wanted||serial!==id||e.name==='AbortError')return;
+      if(e.name==='NotAllowedError'){stop();fail('浏览器限制了播放，请再点一次播放。')}
+      else recover()
+    };
+    try{
+      el.play()?.catch(onReject);
+    }catch(e){onReject(e)}
+    paint()
+  }
+  function recover(){
+    if(!wanted||pending)return;
+    clearTimeout(notice);
+    if(retries>=2){stop();fail('录音暂时无法加载，请重试。');return}
+    pending=true;
+    message(navigator.onLine?'正在重新连接…':'网络中断，等待恢复');
+    paint();
+    restart=setTimeout(retry,navigator.onLine?(retries?1900:500):5000)
+  }
+  function retry(){
+    if(!wanted||!pending)return;
+    if(!navigator.onLine){message('网络中断，等待恢复');return}
+    retries++;launch(true)
+  }
+  el.addEventListener('loadedmetadata',()=>{
+    if(saved>0&&saved<el.duration-.3)try{el.currentTime=saved}catch{}
+    saved=0
+  });
+  el.addEventListener('error',()=>{if(el.error)recover()});
+  el.addEventListener('waiting',waiting);
+  function watchdog(ms){
+    if(!wanted||pending||el.paused||el.readyState>=3)return;
+    const pos=el.currentTime;
+    clearTimeout(stall);
+    stall=setTimeout(()=>{
+      if(wanted&&!pending&&navigator.onLine&&!el.paused&&el.readyState<3&&el.currentTime===pos)recover()
+    },ms)
+  }
+  el.addEventListener('progress',()=>clearTimeout(stall));
+  el.addEventListener('stalled',()=>{if(el.readyState<3){waiting();watchdog(18000)}});
+  el.addEventListener('playing',()=>{
+    if(!el.paused){clear();wanted=true;paint()}
+  });
+  el.addEventListener('pause',()=>{
+    if(el.paused&&!el.error&&!pending&&el.readyState>0){wanted=false;clear();paint()}
+  });
+  el.addEventListener('ended',()=>{if(el.ended){wanted=false;clear();paint()}});
+  window.addEventListener('offline',()=>{if(wanted&&el.readyState<3)message('网络中断，等待恢复')});
+  window.addEventListener('online',()=>{
+    if(!wanted)return;
+    if(pending)retry();
+    else if(el.error)recover();
+    else if(el.readyState<3){waiting();watchdog(4500)}
+  });
+  window.addEventListener('pagehide',stop);
+  return {stop,change,active:()=>wanted||(!el.paused&&!el.ended&&!el.error),
+    start:()=>{wanted=true;retries=0;launch(!!el.error)}}
+}
+
+
+
+'use strict';
 (() => {
   const $ = (s, r = document) => r.querySelector(s),
     all = (s, r = document) => Array.from(r.querySelectorAll(s));
@@ -153,69 +240,29 @@
       zoom = 1,
       track;
     if (demo) {
-      track = new Audio();
-      track.preload = 'none';
-      let delay;
-      const say = (t) => {
-        clearTimeout(delay);
-        $('.demo-info', box).textContent = t;
-      };
-      function repaint() {
-        const play = !track.paused && !track.ended && !track.error;
-        demo.classList.toggle('on', play);
-        $('span', demo).textContent = play ? '暂停' : '听此景';
-        demo.setAttribute(
-          'aria-label',
-          (play ? '暂停' : '试听') + panels[pos].querySelector('figcaption').textContent.trim(),
-        );
-        $('small', demo).textContent = track.currentTime
-          ? Math.floor(track.currentTime / 60) + ':' + pad(Math.floor(track.currentTime % 60))
-          : panels[pos].dataset.time;
+      track=new Audio();
+      track.preload='none';
+      const say=t=>$('.demo-info',box).textContent=t;
+      const handle=guidePlayback(track,say,say,repaint);
+      function repaint(){
+        const playing=handle.active();
+        demo.classList.toggle('on',playing);
+        $('span',demo).textContent=playing?'暂停':'听此景';
+        demo.setAttribute('aria-label',(playing?'暂停':'试听')+panels[pos].querySelector('figcaption').textContent.trim());
+        $('small',demo).textContent=track.currentTime?Math.floor(track.currentTime/60)+':'+pad(Math.floor(track.currentTime%60)):panels[pos].dataset.time
       }
-      track.onplaying = () => {
-        say('');
-        repaint();
+      track.onplaying=()=>{say('');repaint()};
+      track.onpause=track.ontimeupdate=track.onended=repaint;
+      demo.onclick=()=>{
+        if(handle.active()){handle.stop();say('');return}
+        if(!track.getAttribute('src'))track.src=panels[pos].dataset.listen;
+        handle.start()
       };
-      track.onpause = track.ontimeupdate = track.onended = repaint;
-      const hint=t=>{ $('.demo-info',box).textContent=t; repaint() };
-      track.onwaiting = () => {if (!track.paused) hint('正在加载…')};
-      track.onstalled = () => {if (!track.paused && track.readyState < 3) hint('正在缓冲…')};
-      window.addEventListener('offline',()=>{if(!track.paused && track.readyState<3)hint('网络已断开，请稍后重试')});
-      track.onerror = () => {
-        if (track.getAttribute('src')) {
-          track.pause();
-          repaint();
-          say('暂时无法播放，请重试。');
-        }
-      };
-      demo.onclick = () => {
-        if (!track.paused && !track.error) {
-          say('');
-          return track.pause();
-        }
-        if (!track.getAttribute('src') || track.error) track.src = panels[pos].dataset.listen;
-        say('正在加载…');
-        delay = setTimeout(() => {
-          if (!track.paused) {
-            demo.reset();
-            say('载入较慢，请点听此景重试。');
-          }
-        }, 9000);
-        track.play()?.catch((e) => {
-          if (e.name !== 'AbortError') say('播放未成功，请重试。');
-        });
-      };
-      window.addEventListener('pagehide', () => track.pause());
-      demo.reset = () => {
-        if (track.getAttribute('src')) {
-          track.pause();
-          track.removeAttribute('src');
-          track.load();
-        }
-        say('');
-        demo.hidden = !panels[pos].dataset.listen;
-        repaint();
-      };
+      demo.reset=()=>{
+        handle.change();
+        if(track.getAttribute('src')){track.removeAttribute('src');track.load()}
+        say('');demo.hidden=!panels[pos].dataset.listen;repaint()
+      }
     }
     if (bar && panels.length > 1) bar.hidden = false;
     if (thumbs.length) $('.strip', box).hidden = false;
@@ -522,33 +569,11 @@
     ahead = q('[data-ahead]'),
     pace = q('[data-pace]'),
     msg = q('[data-info]');
-  let index = 0,
-    waiting,
-    request = 0,
-    done = false;
-  const status = (s) => {
-    clearTimeout(waiting);
-    msg.textContent = s;
-  };
-  let interrupted = 0;
-  audio.addEventListener('loadedmetadata', () => {
-    if (interrupted > 0 && interrupted < audio.duration - 0.3) audio.currentTime = interrupted;
-    interrupted = 0;
+  let index=0,done=false;
+  const status=s=>msg.textContent=s;
+  const handle=guidePlayback(audio,status,text=>{status(text);play.textContent='重试'},()=>{
+    play.textContent=handle.active()?'暂停':done?'从头再听':'继续播放'
   });
-  const slow = () => {
-    status('正在载入第 ' + pick[index].dataset.no + ' 景…');
-    waiting = setTimeout(() => {
-      if (!audio.paused) {
-        audio.pause();
-        interrupted = audio.currentTime || interrupted;
-        audio.removeAttribute('src');
-        audio.hidden = true;
-        audio.load();
-        status('载入较慢，请点重试或换一段。');
-        play.textContent = '重试';
-      }
-    }, 10000);
-  };
   function mark() {
     pick.forEach((b, j) => {
       if (j === index) b.setAttribute('aria-current', 'true');
@@ -568,53 +593,15 @@
   }
   function start(i) {
     if (i < 0 || i >= pick.length) return;
-    const token = ++request;
-    if (i !== index || done || audio.error || !audio.getAttribute('src')) {
-      if (i !== index || done) interrupted = 0;
-      else interrupted = audio.currentTime || interrupted;
-      audio.src = pick[i].dataset.tune;
-      index = i;
-      mark();
-      speed();
+    if(i!==index||done||!audio.getAttribute('src')){
+      handle.change();
+      audio.src=pick[i].dataset.tune;
+      index=i;mark();speed()
     }
-    audio.hidden = false;
-    done = false;
-    slow();
-    play.textContent = '暂停';
-    audio.play()?.catch((e) => {
-      if (token !== request || e.name === 'AbortError') return;
-      if (!audio.error) {
-        play.textContent = '继续播放';
-        status('请点继续播放，或使用下方的播放器。');
-      }
-    });
+    audio.hidden=false;done=false;handle.start()
   }
-  function pause() {
-    audio.pause();
-    status('');
-    play.textContent = '继续播放';
-  }
-  audio.onwaiting = () => {
-    if (!audio.paused) slow();
-  };
-  audio.onplaying = () => {
-    done = false;
-    status('正在播放第 ' + pick[index].dataset.no + ' 景');
-    play.textContent = '暂停';
-  };
-  audio.onpause = () => {
-    if (audio.paused && !audio.ended && !audio.error && audio.getAttribute('src')) {
-      status('');
-      play.textContent = '继续播放';
-    }
-  };
-  audio.onerror = () => {
-    if (!audio.getAttribute('src')) return;
-    audio.pause();
-    interrupted = audio.currentTime || interrupted;
-    status('录音加载失败，请重试或换一段。');
-    play.textContent = '重试';
-  };
+  audio.onplaying=()=>{done=false;status('正在播放第 '+pick[index].dataset.no+' 景');play.textContent='暂停'};
+  audio.onpause=()=>{if(!handle.active()&&!audio.error&&!audio.ended)status('')};
   audio.onended = () => {
     if (index < pick.length - 1) start(index + 1);
     else {
@@ -623,7 +610,7 @@
       play.textContent = '从头再听';
     }
   };
-  play.onclick = () => (audio.paused || audio.error || done ? start(done ? 0 : index) : pause());
+  play.onclick=()=>{if(handle.active()){handle.stop();status('已暂停')}else start(done?0:index)};
   back.onclick = () => start(index - 1);
   ahead.onclick = () => start(index + 1);
   pace.onchange = speed;
@@ -638,8 +625,7 @@
   q('.console').hidden = false;
   mark();
   window.addEventListener('pagehide', () => {
-    audio.pause();
-    clearTimeout(waiting);
+    handle.stop();
   });
 })();
 
@@ -749,157 +735,17 @@
         tabs[0],
     );
   }
-  // Don't replace the accessible native player when the stylesheet did not load.
-  const a = $('[data-audio]');
-  if (
-    !a ||
-    !a.play ||
-    getComputedStyle(document.documentElement).getPropertyValue('--player-ready').trim() !== '1'
-  )
-    return;
-  const bars = all('.bars i');
-  let filled = 0;
-  const play = $('[data-play]'),
-    seek = $('[data-seek]'),
-    time = $('[data-time]'),
-    rate = $('[data-rate]'),
-    status = $('[data-status]'),
-    retry = $('[data-retry]');
-  const initial = time.textContent;
-  const stamp = (n) => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2, '0');
-  let requested = false,
-    timer,
-    attempt = 0;
-  function refresh() {
-    const playing = !a.paused && !a.ended;
-    play.classList.toggle('running', playing);
-    play.setAttribute('aria-label', playing ? '暂停苏州话男声录音' : '播放苏州话男声录音');
-    const ok = Number.isFinite(a.duration) && a.duration > 0;
-    seek.disabled = !ok;
-    seek.value = ok ? Math.round((a.currentTime * 1000) / a.duration) : 0;
-    seek.parentNode.style.setProperty('--played', seek.value / 10 + '%');
-    time.textContent = ok ? stamp(a.currentTime) + ' / ' + stamp(a.duration) : initial;
-    seek.setAttribute('aria-valuetext', time.textContent);
-    const next = Math.floor((bars.length * Number(seek.value)) / 1000);
-    while (filled < next) bars[filled++].classList.add('heard');
-    while (filled > next) bars[--filled].classList.remove('heard');
-  }
-  function say(msg, failed = false) {
-    clearTimeout(timer);
-    status.textContent = msg;
-    retry.hidden = !failed;
-  }
-  function wait(msg) {
-    say(msg);
-    timer = setTimeout(() => {
-      if (!a.paused && a.readyState < 3) say(navigator.onLine?'加载较慢，可先读文稿':'网络中断，请联网重试', true);
-    }, 4000);
-  }
-  function error() {
-    say('暂时无法播放，请重试或先读文稿。', true);
-    refresh();
-  }
-  function start() {
-    requested = true;
-    const mine = ++attempt;
-    wait('正在载入录音…');
-    try {
-      const p = a.play();
-      if (p)
-        p.catch((e) => {
-          if (attempt === mine && e.name !== 'AbortError') error();
-        });
-    } catch {
-      error();
-    }
-  }
-  play.addEventListener('click', () => {
-    if (a.error) retry.click();
-    else if (a.paused || a.ended) start();
-    else a.pause();
-  });
-  // A retry can itself fail before metadata arrives. Keep the last valid time.
-  let interrupted = 0;
-  a.addEventListener('loadedmetadata', () => {
-    if (interrupted > 0 && interrupted < a.duration - 0.3) a.currentTime = interrupted;
-    interrupted = 0;
-  });
-  retry.addEventListener('click', () => {
-    interrupted = a.currentTime || interrupted;
-    a.load();
-    try {
-      a.defaultPlaybackRate = a.playbackRate = Number(rate.value);
-    } catch {}
-    start();
-    play.focus();
-  });
-  seek.addEventListener('keydown', (e) => {
-    if (['ArrowLeft', 'ArrowRight'].includes(e.key) && Number.isFinite(a.duration)) {
-      e.preventDefault();
-      a.currentTime = Math.max(0, Math.min(a.duration, a.currentTime + (e.key === 'ArrowLeft' ? -1 : 1)));
-      refresh();
-    }
-  });
-  seek.addEventListener('input', () => {
-    if (Number.isFinite(a.duration)) {
-      a.currentTime = (Number(seek.value) / 1000) * a.duration;
-      refresh();
-    }
-  });
-  if (!('playbackRate' in a)) rate.closest('label').hidden = true;
-  rate.addEventListener('change', () => {
-    try {
-      a.defaultPlaybackRate = a.playbackRate = Number(rate.value);
-      if (Math.abs(a.playbackRate - Number(rate.value)) > 0.01) throw Error();
-    } catch {
-      try {
-        a.playbackRate = 1;
-      } catch {}
-      rate.closest('label').hidden = true;
-      say('浏览器不支持倍速，按原速收听。');
-    }
-  });
-  a.addEventListener('play', refresh);
-  a.addEventListener('playing', () => {
-    say('正在播放');
-    refresh();
-  });
-  a.addEventListener('waiting', () => {
-    if (requested && !a.paused) wait('正在缓冲…');
-  });
-  a.addEventListener('pause', () => {
-    if (requested && a.paused && !a.ended && !a.error) say('已暂停');
-    refresh();
-  });
-  a.addEventListener('ended', () => {
-    say('播放结束，可重新收听。');
-    refresh();
-  });
-  a.addEventListener('error', () => {
-    if (requested) error();
-  });
-  for (const e of ['loadedmetadata', 'durationchange', 'timeupdate', 'seeked', 'emptied'])
-    a.addEventListener(e, refresh);
-  refresh();
-  play.textContent = '';
-  play.hidden = false;
-  $('[data-custom]').hidden = false;
-  a.controls = false;
-  a.hidden = true;
 })();
 
 ;(()=>{
-  // Only warm the current clip after paint. Do not fetch a playlist.
-  const a=document.querySelector('audio[data-audio],.radio audio');
-  const first=document.querySelector('[data-tune]');
-  if(!a||document.documentElement.hasAttribute('data-stored')||location.search.includes('lite=1')||location.protocol==='file:'||navigator.connection?.saveData||/2g/.test(navigator.connection?.effectiveType||''))return;
-  let interacted=false;
-  a.addEventListener('play',()=>interacted=true,{once:true});
-  window.addEventListener('load',()=>setTimeout(()=>{
-    if(interacted||document.hidden||!a.paused||a.error||a.readyState)return;
-    a.preload='metadata';
-    if(first&&!a.getAttribute('src'))a.src=first.dataset.tune;
-  },100),{once:true});
+  const el=document.querySelector('audio[data-audio],.radio audio');
+  if(!el||location.protocol==='file:'||location.search.includes('lite=1')||document.documentElement.hasAttribute('data-stored')||navigator.connection?.saveData)return;
+  requestAnimationFrame(()=>setTimeout(()=>{
+    if(document.hidden||el.readyState||el.error||!el.paused)return;
+    const first=document.querySelector('[data-tune]');
+    if(first&&!el.getAttribute('src'))el.src=first.dataset.tune;
+    el.preload='metadata';
+  },80))
 })();
 (()=>{
  if(document.documentElement.hasAttribute('data-stored')||location.search.includes('lite=1')||navigator.connection?.saveData)return;const nodes=document.querySelectorAll('img[data-near]');

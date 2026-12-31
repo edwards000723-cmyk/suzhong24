@@ -23,12 +23,17 @@ self.addEventListener('fetch',ev=>{
  })());
  if(clip)ev.respondWith((async()=>{
   const r=await cached(clip[1],req.url);if(!r)return fetch(req);
+  try{
   const bytes=await r.arrayBuffer(),n=bytes.byteLength,range=req.headers.get('range');
   const h={'Content-Type':'audio/mpeg','Accept-Ranges':'bytes','Content-Length':String(n)};
+  if(n!==Number(r.headers.get('content-length'))||!n)return fetch(req);
+  const digest=await crypto.subtle.digest('SHA-256',bytes);
+  if(Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,'0')).join('')!==r.headers.get('x-guide-clip'))return fetch(req);
   if(!range)return new Response(bytes,{headers:h});
   const m=/^bytes=(\d*)-(\d*)$/i.exec(range);
   const start=m&&m[1]?+m[1]:Math.max(0,n-Number(m?.[2])),end=m&&m[1]&&m[2]?Math.min(n-1,+m[2]):n-1;
   if(!m||(!m[1]&&!m[2])||!(start<=end)||start>=n)return new Response(null,{status:416,headers:{'Content-Range':'bytes */'+n}});
   return new Response(bytes.slice(start,end+1),{status:206,headers:{...h,'Content-Length':String(end-start+1),'Content-Range':'bytes '+start+'-'+end+'/'+n}})
+  }catch{return fetch(req)}
  })())
 });
