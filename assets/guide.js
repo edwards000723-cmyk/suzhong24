@@ -1,86 +1,164 @@
-'use strict';
-// A user's single request belongs to one source. Waiting is not a failure.
-function guidePlayback(el, message, fail, paint) {
-  let stall=0,wanted=false, serial=0, retries=0, restart=0, saved=0, notice=0, pending=false;
-  const clear=()=>{clearTimeout(stall);clearTimeout(restart);clearTimeout(notice);pending=false};
-  function stop(){
-    ++serial;wanted=false;clear();el.pause();paint();
-  }
-  function change(){stop();saved=0;retries=0}
-  function waiting(){
-    if(!wanted||pending||el.paused)return;
-    message(navigator.onLine?'正在缓冲…':'网络中断，等待恢复');
-    clearTimeout(notice);
-    notice=setTimeout(()=>{if(wanted&&!pending&&el.readyState<3)
-      message(navigator.onLine?'仍在缓冲，可点暂停':'网络中断，等待恢复')},6000)
-  }
-  function launch(reload){
-    clear();
-    const id=++serial;
-    if(reload){
-      saved=el.currentTime||saved;
-      const speed=el.playbackRate;
-      el.load();
-      try{el.playbackRate=el.defaultPlaybackRate=speed}catch{}
+// Leave the decoded contact print in its frame while the selected source loads.
+const guidePictures=(()=>{
+ const pending=new WeakMap(),fails=new WeakMap();
+ const reduce=()=>navigator.connection?.saveData||location.search.includes('lite=1');
+ const weak=()=>/2g/.test(navigator.connection?.effectiveType||'');
+ function fill(im,priority='auto'){
+  if(!im?.dataset.near||pending.has(im)||!im.isConnected)return;
+  const job=im.cloneNode(false);
+  pending.set(im,job);
+  job.removeAttribute('src');job.removeAttribute('loading');
+  job.fetchPriority=priority;job.decoding='async';
+  job.onerror=()=>{
+    pending.delete(im);
+    const n=(fails.get(im)||0)+1;fails.set(im,n);
+    if(n===1&&navigator.onLine)setTimeout(()=>{if(im.isConnected&&im.clientWidth)fill(im)},1400)
+  };
+  job.onload=async()=>{
+    try{await job.decode?.()}catch{if(!job.naturalWidth)return job.onerror()}
+    if(pending.get(im)!==job||!job.naturalWidth||!im.isConnected)return;
+    job.onerror=job.onload=null;pending.delete(im);
+    delete job.dataset.near;delete job.dataset.choices;
+    im.replaceWith(job)
+  };
+  if(im.dataset.choices)job.srcset=im.dataset.choices;
+  job.src=im.dataset.near
+ }
+ const queued=new WeakMap();
+ function select(panel,audio){
+   const im=panel?.querySelector('img[data-near]');if(!im)return;
+   clearTimeout(queued.get(panel));
+   const reveal=()=>{
+    if(panel.hidden||!im.isConnected)return;
+    fill(im,audio&&!audio.paused&&audio.readyState<3?'low':'high')
+   };
+   if(audio&&!audio.paused&&audio.readyState<3){
+    audio.addEventListener('playing',reveal,{once:true});
+    queued.set(panel,setTimeout(reveal,weak()?450:210))
+   }else if(!audio||audio.paused)reveal();
+   else queued.set(panel,setTimeout(reveal,65))
+ }
+ function observe(){
+  const nodes=Array.from(document.querySelectorAll('.scenes img[data-near],.paths img[data-near],.memory img[data-near]'));
+  if(!nodes.length)return;
+  if(!('IntersectionObserver' in window)){nodes.forEach(im=>fill(im));return}
+  const io=new IntersectionObserver(items=>{
+    for(const entry of items)if(entry.isIntersecting){
+      const im=entry.target;
+      const priority=entry.boundingClientRect.top<innerHeight&&entry.boundingClientRect.bottom>0?'high':'low';
+      io.unobserve(im);
+      if(!reduce()||priority==='high')fill(im,priority)
     }
-    message('正在载入录音…');
-    const onReject=e=>{
-      if(!wanted||serial!==id||e.name==='AbortError')return;
-      if(e.name==='NotAllowedError'){stop();fail('浏览器限制了播放，请再点一次播放。')}
-      else recover()
-    };
-    try{
-      el.play()?.catch(onReject);
-    }catch(e){onReject(e)}
-    paint()
-  }
-  function recover(){
-    if(!wanted||pending)return;
-    clearTimeout(notice);
-    if(retries>=2){stop();fail('录音暂时无法加载，请重试。');return}
-    pending=true;
-    message(navigator.onLine?'正在重新连接…':'网络中断，等待恢复');
-    paint();
-    restart=setTimeout(retry,navigator.onLine?(retries?1900:500):5000)
-  }
-  function retry(){
-    if(!wanted||!pending)return;
-    if(!navigator.onLine){message('网络中断，等待恢复');return}
-    retries++;launch(true)
-  }
-  el.addEventListener('loadedmetadata',()=>{
-    if(saved>0&&saved<el.duration-.3)try{el.currentTime=saved}catch{}
-    saved=0
-  });
-  el.addEventListener('error',()=>{if(el.error)recover()});
-  el.addEventListener('waiting',waiting);
-  function watchdog(ms){
-    if(!wanted||pending||el.paused||el.readyState>=3)return;
-    const pos=el.currentTime;
-    clearTimeout(stall);
-    stall=setTimeout(()=>{
-      if(wanted&&!pending&&navigator.onLine&&!el.paused&&el.readyState<3&&el.currentTime===pos)recover()
-    },ms)
-  }
-  el.addEventListener('progress',()=>clearTimeout(stall));
-  el.addEventListener('stalled',()=>{if(el.readyState<3){waiting();watchdog(18000)}});
-  el.addEventListener('playing',()=>{
-    if(!el.paused){clear();wanted=true;paint()}
-  });
-  el.addEventListener('pause',()=>{
-    if(el.paused&&!el.error&&!pending&&el.readyState>0){wanted=false;clear();paint()}
-  });
-  el.addEventListener('ended',()=>{if(el.ended){wanted=false;clear();paint()}});
-  window.addEventListener('offline',()=>{if(wanted&&el.readyState<3)message('网络中断，等待恢复')});
-  window.addEventListener('online',()=>{
-    if(!wanted)return;
-    if(pending)retry();
-    else if(el.error)recover();
-    else if(el.readyState<3){waiting();watchdog(4500)}
-  });
-  window.addEventListener('pagehide',stop);
-  return {stop,change,active:()=>wanted||(!el.paused&&!el.ended&&!el.error),
-    start:()=>{wanted=true;retries=0;launch(!!el.error)}}
+  },{rootMargin:(reduce()?'0':weak()?'100':'285')+'px 0px'});
+  const hero=document.querySelector('.opening .glimpse img[data-near]');
+  let started=false;
+  const start=()=>{if(!started){started=true;nodes.forEach(im=>io.observe(im))}};
+  if(hero){
+    pending.get(hero)?.addEventListener('load',start,{once:true});
+    window.addEventListener('scroll',start,{once:true,passive:true});
+    setTimeout(start,2800)
+  }else start()
+ }
+ window.addEventListener('online',()=>{
+   document.querySelectorAll('img[data-near]').forEach(im=>{
+     const r=im.getBoundingClientRect();
+     if(r.width&&r.bottom>0&&r.top<innerHeight){fails.delete(im);fill(im)}
+   })
+ });
+ return {select,observe}
+})();
+
+
+'use strict';
+// Play is an intent; the first advancing media time confirms output.
+function guidePlayback(el,message,fail,paint,confirmed){
+ let wanted=false,moving=false,serial=0,retries=0,target=0,pending=false;
+ let last=0,since=0,ticker=0,restart=0,stamp=0;
+ const stopTimers=()=>{clearInterval(ticker);clearTimeout(restart);pending=false};
+ const intent=()=>wanted||(!el.paused&&!el.ended&&!el.error);
+ function stop(){
+   ++serial;wanted=moving=false;stopTimers();el.pause();paint()
+ }
+ function change(){stop();target=0;retries=0}
+ function sample(){
+   if(!wanted||pending||el.ended)return;
+   const now=performance.now();
+   if(!el.paused&&!el.seeking&&el.readyState>=2&&el.currentTime>last+.012){
+     since=stamp=now;
+     if(!moving){moving=true;confirmed();paint()}
+   }else if(!el.paused&&now-since>850){
+     if(moving){moving=false;paint()}
+     const note=!navigator.onLine?'网络中断，等待恢复':now-since>4300?'仍在缓冲，可点暂停':'正在缓冲…';
+     message(note);
+     if(!document.hidden&&!el.seeking&&navigator.onLine&&now-stamp>12000&&now-since>12000){
+       if(!el.guideFallback?.())recover();
+       stamp=now
+     }
+   }
+   last=el.currentTime
+ }
+ function monitor(){
+   clearInterval(ticker);
+   since=stamp=performance.now();
+   last=el.currentTime;
+   ticker=setInterval(sample,110)
+ }
+ function launch(reload){
+   stopTimers();moving=false;
+   const id=++serial;
+   if(reload){
+     target=el.currentTime||target;
+     const speed=el.playbackRate;
+     if(!el.guideFallback?.())el.load();
+     try{el.playbackRate=el.defaultPlaybackRate=speed}catch{}
+   }
+   message('正在载入录音…');monitor();
+   const reject=e=>{
+     if(serial!==id||!wanted||e.name==='AbortError')return;
+     if(e.name==='NotAllowedError'){stop();fail('浏览器限制了播放，请再点一次播放。')}
+     else recover()
+   };
+   try{el.play()?.catch(reject)}catch(e){reject(e)}
+   paint()
+ }
+ function retry(){
+   if(!wanted||!pending)return;
+   if(!navigator.onLine){message('网络中断，等待恢复');return}
+   retries++;launch(true)
+ }
+ function recover(){
+   if(!wanted||pending)return;
+   if(retries>=2){stop();fail('录音暂时无法加载，请重试。');return}
+   pending=true;moving=false;
+   message(navigator.onLine?'正在重新连接…':'网络中断，等待恢复');paint();
+   restart=setTimeout(retry,retries?1800:550)
+ }
+ el.addEventListener('loadedmetadata',()=>{
+   if(target>0&&target<el.duration-.3)try{el.currentTime=target}catch{}
+   target=0
+ });
+ el.addEventListener('progress',()=>stamp=performance.now());
+ el.addEventListener('timeupdate',sample);
+ el.addEventListener('error',()=>{if(el.error)recover()});
+ el.addEventListener('play',()=>{
+   if(!wanted&&!el.paused){wanted=true;monitor();message('正在载入录音…');paint()}
+ });
+ el.addEventListener('waiting',()=>{
+   if(wanted&&!pending&&!el.paused){moving=false;message(navigator.onLine?'正在缓冲…':'网络中断，等待恢复');paint()}
+ });
+ el.addEventListener('seeked',()=>{last=el.currentTime;since=performance.now()});
+ el.addEventListener('pause',()=>{
+   if(el.paused&&!el.error&&!pending&&!el.ended){wanted=moving=false;stopTimers();paint()}
+ });
+ el.addEventListener('ended',()=>{if(el.ended){wanted=moving=false;stopTimers();paint()}});
+ window.addEventListener('online',()=>{
+   if(!wanted)return;
+   if(pending)retry();
+   else if(el.error)recover();
+   else if(!moving){stamp=performance.now()-7200;message('正在恢复播放…')}
+ });
+ window.addEventListener('pagehide',stop);
+ return {stop,change,active:intent,playing:()=>moving,start:()=>{wanted=true;retries=0;launch(!!el.error)}}
 }
 
 
@@ -241,9 +319,9 @@ function guidePlayback(el, message, fail, paint) {
       track;
     if (demo) {
       track=new Audio();
-      track.preload='none';
+      track.preload='metadata';
       const say=t=>$('.demo-info',box).textContent=t;
-      const handle=guidePlayback(track,say,say,repaint);
+      const handle=guidePlayback(track,say,say,repaint,()=>say(""));
       function repaint(){
         const playing=handle.active();
         demo.classList.toggle('on',playing);
@@ -251,7 +329,7 @@ function guidePlayback(el, message, fail, paint) {
         demo.setAttribute('aria-label',(playing?'暂停':'试听')+panels[pos].querySelector('figcaption').textContent.trim());
         $('small',demo).textContent=track.currentTime?Math.floor(track.currentTime/60)+':'+pad(Math.floor(track.currentTime%60)):panels[pos].dataset.time
       }
-      track.onplaying=()=>{say('');repaint()};
+
       track.onpause=track.ontimeupdate=track.onended=repaint;
       demo.onclick=()=>{
         if(handle.active()){handle.stop();say('');return}
@@ -266,20 +344,17 @@ function guidePlayback(el, message, fail, paint) {
     }
     if (bar && panels.length > 1) bar.hidden = false;
     if (thumbs.length) $('.strip', box).hidden = false;
+    if(demo&&matchMedia('(min-width:861px)').matches){
+      // Larger 1280px photograph leads on desktop. Keep the matching caption and voice together.
+      [panels[0],panels[1]]=[panels[1],panels[0]];
+      panels[1].before(panels[0]);
+    }
     function show(n) {
       pos = (n + panels.length) % panels.length;
       panels.forEach((f, i) => {
         f.hidden = i !== pos;
-        // Load each gallery plate on first selection. Until then reuse the thumbnail.
-        if (i === pos) {
-          const photo = document.documentElement.hasAttribute('data-stored') ? null : $('img[data-detail]', f);
-          if (photo) {
-            photo.hidden = false;
-            photo.src = photo.dataset.detail;
-            delete photo.dataset.detail;
-          }
-        }
       });
+      if(demo)guidePictures.select(panels[pos]);
       thumbs.forEach((b, i) => b.setAttribute('aria-pressed', String(i === pos)));
       if (thumbs[pos]) {
         const rail = thumbs[pos].parentElement,
@@ -573,7 +648,7 @@ function guidePlayback(el, message, fail, paint) {
   const status=s=>msg.textContent=s;
   const handle=guidePlayback(audio,status,text=>{status(text);play.textContent='重试'},()=>{
     play.textContent=handle.active()?'暂停':done?'从头再听':'继续播放'
-  });
+  },()=>{done=false;status('正在播放第 '+pick[index].dataset.no+' 景');play.textContent='暂停'});
   function mark() {
     pick.forEach((b, j) => {
       if (j === index) b.setAttribute('aria-current', 'true');
@@ -598,9 +673,9 @@ function guidePlayback(el, message, fail, paint) {
       audio.src=pick[i].dataset.tune;
       index=i;mark();speed()
     }
-    audio.hidden=false;done=false;handle.start()
+    audio.hidden=false;done=false;handle.start();guidePictures.select(cards[index],audio)
   }
-  audio.onplaying=()=>{done=false;status('正在播放第 '+pick[index].dataset.no+' 景');play.textContent='暂停'};
+
   audio.onpause=()=>{if(!handle.active()&&!audio.error&&!audio.ended)status('')};
   audio.onended = () => {
     if (index < pick.length - 1) start(index + 1);
@@ -624,6 +699,10 @@ function guidePlayback(el, message, fail, paint) {
   all('.fallback').forEach((x) => (x.hidden = true));
   q('.console').hidden = false;
   mark();
+  if(!navigator.connection?.saveData&&!location.search.includes('lite=1')){
+    audio.preload='metadata';audio.src=pick[0].dataset.tune
+  }
+  guidePictures.select(cards[0],audio);
   window.addEventListener('pagehide', () => {
     handle.stop();
   });
@@ -737,65 +816,8 @@ function guidePlayback(el, message, fail, paint) {
   }
 })();
 
-;(()=>{
-  const el=document.querySelector('audio[data-audio],.radio audio');
-  if(!el||location.protocol==='file:'||location.search.includes('lite=1')||document.documentElement.hasAttribute('data-stored')||navigator.connection?.saveData)return;
-  requestAnimationFrame(()=>setTimeout(()=>{
-    if(document.hidden||el.readyState||el.error||!el.paused)return;
-    const first=document.querySelector('[data-tune]');
-    if(first&&!el.getAttribute('src'))el.src=first.dataset.tune;
-    el.preload='metadata';
-  },80))
-})();
-(()=>{
- if(document.documentElement.hasAttribute('data-stored')||location.search.includes('lite=1')||navigator.connection?.saveData)return;const nodes=document.querySelectorAll('img[data-near]');
- function fill(im){
-   if(im.closest('.catalogue, .paths, .memory')){
-     im._url=im.dataset.near;
-     im._preview=im.src;
-     im.loading='eager';
-   }
-   if(im.dataset.choices)im.srcset=im.dataset.choices;
-   im.src=im.dataset.near;
-   delete im.dataset.near;
- }
- if(!('IntersectionObserver' in window))return nodes.forEach(fill);
- const io=new IntersectionObserver(items=>items.forEach(e=>{
-   if(e.isIntersecting){io.unobserve(e.target);fill(e.target)}
- }),{rootMargin:document.querySelector('.opening')?'240px 0px':'365px 0px'});
- const hero=document.querySelector('.opening .glimpse img');
- const lead=document.querySelector('.catalogue [data-id="02"] img[data-near]');
- let active=false;
- const start=()=>{
-   if (active) return;
-   active=true;
-   nodes.forEach(im=>{if(im.dataset.near)io.observe(im)});
- };
- if(lead&&innerWidth<=700){
-   lead.addEventListener('load',()=>{if(!lead.currentSrc.startsWith('data:'))start()});
-   lead.addEventListener('error',start,{once:true});
-   window.addEventListener('input',start,{once:true});
-   window.addEventListener('click',start,{once:true});
-   io.observe(lead);
-   io.observe(nodes[0]);
-   window.addEventListener('scroll',start,{once:true,passive:true});
-   setTimeout(start,2800);
- }else if(!hero||hero.complete)start();
- else{
-   hero.addEventListener('load',start,{once:true});
-   hero.addEventListener('error',start,{once:true});
-   window.addEventListener('scroll',start,{once:true,passive:true});
-   setTimeout(start,3500);
- }
- window.addEventListener('online',()=>{
-   for (const im of nodes) if(im.dataset.recover){
-    delete im.dataset.recover;
-    im.dataset.near=im._url;
-    io.observe(im);
-   }
- });
-})();
 
+;guidePictures.observe();
 ;(()=>{
  if(location.protocol==='file:'||!window.isSecureContext||!window.caches)return;
  const root=new URL(document.querySelector('[data-scene]')?'../../':'./',location.href);
